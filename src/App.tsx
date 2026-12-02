@@ -25,11 +25,19 @@ import {
   loadActiveTimer,
   clearActiveTimer,
   backgroundTicker,
+  alarmBackgroundTicker,
   audioKeepAlive,
   wakeLockManager,
   requestNotificationPermission,
   showDesktopNotification,
 } from './utils/timerService';
+import {
+  registerAlarmServiceWorker,
+  syncAlarmsToServiceWorker,
+  showNativeAlarmNotification,
+  closeNativeAlarmNotification,
+  onServiceWorkerStopAlarm,
+} from './utils/phoneAlarmSync';
 import { cleanAudio } from './utils/audio';
 import {
   auth,
@@ -923,9 +931,38 @@ export const App: React.FC = () => {
     }
   };
 
+  // Register Service Worker for native phone notifications & listen for STOP action from notification bar
+  useEffect(() => {
+    registerAlarmServiceWorker().then(() => {
+      syncAlarmsToServiceWorker(alarms);
+    });
+    const unsubStop = onServiceWorkerStopAlarm((alarmId) => {
+      setRingingAlarms((prev) => {
+        const next = prev.filter((a) => a.id !== alarmId);
+        if (next.length === 0) {
+          cleanAudio.stopAlarmLoop();
+        }
+        return next;
+      });
+    });
+    return () => unsubStop();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Keep Service Worker synced whenever alarms change
+  useEffect(() => {
+    syncAlarmsToServiceWorker(alarms);
+  }, [alarms]);
+
   useEffect(() => {
     const hasEnabledAlarm = alarms.some((a) => a.enabled && a.targetTimestamp);
-    if (!hasEnabledAlarm) return;
+    if (!hasEnabledAlarm) {
+      alarmBackgroundTicker.stop();
+      return;
+    }
+
+    // Keep background audio pipeline alive while alarms are armed
+    audioKeepAlive.start();
 
     const checkAlarms = () => {
       const now = Date.now();
@@ -953,7 +990,7 @@ export const App: React.FC = () => {
           saveAlarmsToFirestore(currentUser.uid, updatedAlarms);
         }
 
-        // Start Beep-Beep loop and push notifications
+        // Start 1m ring / 1m gap loop and fire native OS/Android Service Worker notifications
         cleanAudio.startAlarmLoop(settings.soundVolume || 0.75);
         setRingingAlarms((prev) => {
           const existingIds = new Set(prev.map((r) => r.id));
@@ -967,15 +1004,13 @@ export const App: React.FC = () => {
         });
 
         newlyTriggered.forEach((tr) => {
-          showDesktopNotification(`🔔 ${tr.title}`, {
-            body: tr.linkedTaskTitle
-              ? `Beep-Beep! Time for your linked task: ${tr.linkedTaskTitle}`
-              : `Beep-Beep! Your ${tr.title} reminder is ringing.`,
-          });
+          showNativeAlarmNotification(tr);
         });
       }
     };
 
+    // Dedicated Web Worker prevents background throttling when screen is off or switching apps
+    alarmBackgroundTicker.start(checkAlarms);
     const intervalId = window.setInterval(checkAlarms, 1000);
     const onVisChange = () => {
       if (document.visibilityState === 'visible') checkAlarms();
@@ -984,6 +1019,7 @@ export const App: React.FC = () => {
     window.addEventListener('focus', checkAlarms);
 
     return () => {
+      alarmBackgroundTicker.stop();
       clearInterval(intervalId);
       document.removeEventListener('visibilitychange', onVisChange);
       window.removeEventListener('focus', checkAlarms);
@@ -991,6 +1027,7 @@ export const App: React.FC = () => {
   }, [alarms, currentUser, settings.soundVolume]);
 
   const handleDismissRinging = (alarmId: string) => {
+    closeNativeAlarmNotification(alarmId);
     setRingingAlarms((prev) => {
       const next = prev.filter((a) => a.id !== alarmId);
       if (next.length === 0) {

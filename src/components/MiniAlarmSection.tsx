@@ -17,10 +17,16 @@ import {
   Square,
   CalendarClock,
   Timer,
+  Smartphone,
 } from 'lucide-react';
 import { MiniAlarm, HabitItem, TaskItem, AlarmType } from '../types';
 import { cleanAudio } from '../utils/audio';
 import { wakeLockManager, audioKeepAlive, requestNotificationPermission } from '../utils/timerService';
+import {
+  exportAlarmsToPhoneCalendar,
+  openInAndroidClock,
+  isAndroidDevice,
+} from '../utils/phoneAlarmSync';
 
 interface MiniAlarmSectionProps {
   alarms: MiniAlarm[];
@@ -231,6 +237,10 @@ export const MiniAlarmSection: React.FC<MiniAlarmSectionProps> = ({
   const [tripTotalRings, setTripTotalRings] = useState<number>(6);
   const [repeat, setRepeat] = useState<boolean>(true);
   const [linkedSelection, setLinkedSelection] = useState<string>('none');
+  const [notifPermission, setNotifPermission] = useState<string>(() =>
+    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
+  );
+  const [syncBadge, setSyncBadge] = useState<string | null>(null);
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -253,9 +263,67 @@ export const MiniAlarmSection: React.FC<MiniAlarmSectionProps> = ({
     }
   }, [quickLinkTarget, onClearQuickLinkTarget]);
 
+  const showSyncFeedback = (msg: string) => {
+    setSyncBadge(msg);
+    window.setTimeout(() => {
+      setSyncBadge((prev) => (prev === msg ? null : prev));
+    }, 3000);
+  };
+
+  const handleEnableAlerts = async () => {
+    cleanAudio.playClick(soundVolume);
+    const granted = await requestNotificationPermission();
+    setNotifPermission(
+      typeof window !== 'undefined' && 'Notification' in window
+        ? Notification.permission
+        : granted
+        ? 'granted'
+        : 'denied'
+    );
+    if (granted) {
+      showSyncFeedback('PHONE ALERTS ON');
+    }
+  };
+
+  const handleSyncAlarmToPhone = (alarm: MiniAlarm) => {
+    cleanAudio.playClick(soundVolume);
+    const isSingleShot =
+      alarm.type === 'clock' || (alarm.type === 'interval' && !alarm.repeat);
+    if (isAndroidDevice() && isSingleShot) {
+      openInAndroidClock(alarm.title, alarm.targetTimestamp, alarm.clockTime);
+      showSyncFeedback('OPENED PHONE CLOCK');
+      return;
+    }
+    const ok = exportAlarmsToPhoneCalendar([alarm]);
+    if (ok) {
+      showSyncFeedback('CALENDAR FILE READY');
+    }
+  };
+
+  const handleSyncAllToPhone = () => {
+    cleanAudio.playClick(soundVolume);
+    const enabled = alarms.filter((a) => a.enabled);
+    if (enabled.length === 0) return;
+    if (
+      enabled.length === 1 &&
+      isAndroidDevice() &&
+      (enabled[0].type === 'clock' || (enabled[0].type === 'interval' && !enabled[0].repeat))
+    ) {
+      openInAndroidClock(enabled[0].title, enabled[0].targetTimestamp, enabled[0].clockTime);
+      showSyncFeedback('OPENED PHONE CLOCK');
+      return;
+    }
+    const ok = exportAlarmsToPhoneCalendar(enabled);
+    if (ok) {
+      showSyncFeedback('OPEN .ICS TO ADD TO PHONE');
+    }
+  };
+
   const unlockMobileAudioAndWake = () => {
     cleanAudio.playClick(soundVolume);
-    requestNotificationPermission();
+    requestNotificationPermission().then((granted) => {
+      if (granted) setNotifPermission('granted');
+    });
     audioKeepAlive.start();
     wakeLockManager.acquireFromUserGesture();
   };
@@ -653,10 +721,39 @@ export const MiniAlarmSection: React.FC<MiniAlarmSectionProps> = ({
               <span className="text-[7px] font-pixel-label text-[#39d353]">
                 {activeCount} ACTIVE
               </span>
+              {syncBadge && (
+                <span className="text-[6.5px] font-pixel-label text-[#ff3b00] uppercase">
+                  · {syncBadge}
+                </span>
+              )}
             </div>
           </div>
 
           <div className="flex items-center gap-1 flex-wrap">
+            {notifPermission === 'default' && (
+              <button
+                type="button"
+                onClick={handleEnableAlerts}
+                className="bg-[#17181f] hover:bg-[#ff3b00] text-[#ff3b00] hover:text-black border border-[#ff3b00] px-2 py-1 text-[7px] font-pixel-label flex items-center gap-1 cursor-pointer transition-colors"
+                title="Enable Phone Notifications"
+              >
+                <BellRing size={9} />
+                <span>ALLOW ALERTS</span>
+              </button>
+            )}
+
+            {activeCount > 0 && (
+              <button
+                type="button"
+                onClick={handleSyncAllToPhone}
+                className="bg-[#17181f] hover:bg-[#39d353] text-[#39d353] hover:text-black border border-[#39d353]/70 px-2 py-1 text-[7px] font-pixel-label flex items-center gap-1 cursor-pointer transition-colors"
+                title="Add alarms to Phone Clock / Calendar so they ring even when browser is closed"
+              >
+                <Smartphone size={9} />
+                <span>SYNC PHONE</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() =>
@@ -1226,14 +1323,24 @@ export const MiniAlarmSection: React.FC<MiniAlarmSectionProps> = ({
                     </span>
 
                     {alarm.enabled && (
-                      <button
-                        type="button"
-                        onClick={() => handleRestartAlarm(alarm)}
-                        className="p-1 text-zinc-400 hover:text-white cursor-pointer"
-                        title="Reset"
-                      >
-                        <RotateCcw size={10} />
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleSyncAlarmToPhone(alarm)}
+                          className="p-1 text-[#39d353] hover:text-white cursor-pointer"
+                          title="Add to Phone Clock / Calendar"
+                        >
+                          <Smartphone size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRestartAlarm(alarm)}
+                          className="p-1 text-zinc-400 hover:text-white cursor-pointer"
+                          title="Reset"
+                        >
+                          <RotateCcw size={10} />
+                        </button>
+                      </>
                     )}
 
                     <button

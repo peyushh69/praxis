@@ -196,6 +196,7 @@ class BackgroundWorkerTicker {
 }
 
 export const backgroundTicker = new BackgroundWorkerTicker();
+export const alarmBackgroundTicker = new BackgroundWorkerTicker();
 
 /**
  * Silent Audio Keep-Alive to prevent Chrome Memory Saver tab discarding.
@@ -585,14 +586,35 @@ export function showDesktopNotification(title: string, options?: NotificationOpt
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return;
   }
-  try {
-    if (Notification.permission === 'granted') {
-      new Notification(title, {
-        badge: '/favicon.ico',
-        icon: '/favicon.ico',
-        ...options,
+  if (Notification.permission !== 'granted') return;
+
+  const notifOpts: NotificationOptions & { vibrate?: number[]; renotify?: boolean } = {
+    badge: '/pwa-192x192.png?v=4',
+    icon: '/pwa-192x192.png?v=4',
+    vibrate: [250, 100, 250],
+    ...options,
+  };
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.ready
+      .then((reg) => {
+        if (reg && reg.showNotification) {
+          return reg.showNotification(title, notifOpts);
+        }
+        new Notification(title, notifOpts);
+      })
+      .catch(() => {
+        try {
+          new Notification(title, notifOpts);
+        } catch {
+          // Ignore
+        }
       });
-    }
+    return;
+  }
+
+  try {
+    new Notification(title, notifOpts);
   } catch (e) {
     console.warn('Could not show desktop notification', e);
   }
